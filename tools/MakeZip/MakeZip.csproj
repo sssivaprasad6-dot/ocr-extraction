@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Writes the ODC upload ZIP the same way as ZipFile.CreateFromDirectory (plain entries, no data
+       descriptors, no Unix extra fields, no folder entries), with '/' separators for subfolders. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+</Project>

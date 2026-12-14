@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Runs inside the ODC-like container (see /Dockerfile): `dotnet LocalDocumentOcr.IntegrationTests.dll`. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <RootNamespace>LocalDocumentOcr.IntegrationTests</RootNamespace>
+    <NoWarn>$(NoWarn);CA1416</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="xunit.v3" Version="4.0.4" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="4.0.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\LocalDocumentOcr\LocalDocumentOcr.csproj" />
+  </ItemGroup>
+
+  <!-- Real documents, copied when present (the samples folder is not required to build). -->
+  <ItemGroup>
+    <None Include="..\..\samples\OCR_Test_Documents\PAN\PAN_Front.png" Link="samples\PAN_Front.png"
+          CopyToOutputDirectory="PreserveNewest" Condition="Exists('..\..\samples\OCR_Test_Documents\PAN\PAN_Front.png')" />
+    <None Include="..\..\samples\Property documents\AP\File_Pro-10116308_Scan Title Deed.pdf" Link="samples\ap-deed.pdf"
+          CopyToOutputDirectory="PreserveNewest" Condition="Exists('..\..\samples\Property documents\AP\File_Pro-10116308_Scan Title Deed.pdf')" />
+  </ItemGroup>
+
+</Project>

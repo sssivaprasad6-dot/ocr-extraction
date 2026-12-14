@@ -1,0 +1,61 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!-- ODC now requires .NET 10 for new external libraries (.NET 8 uploads will be refused once
+         its support ends). No .NET 10-only API is used, so net8.0 still compiles if you must. -->
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Library</OutputType>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <RootNamespace>LocalDocumentOcr</RootNamespace>
+    <AssemblyName>LocalDocumentOcr</AssemblyName>
+    <Version>1.0.0</Version>
+    <!-- Satellite resource assemblies only bloat the upload ZIP. -->
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <!-- CA1416: PDFtoImage is annotated per-OS; this library only runs on linux-x64 (ODC) and win-x64 (dev). -->
+    <NoWarn>$(NoWarn);CS1591;CA1416</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="LocalDocumentOcr.UnitTests" />
+    <InternalsVisibleTo Include="LocalDocumentOcr.IntegrationTests" />
+    <InternalsVisibleTo Include="LocalTestRunner" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- ODC contract -->
+    <PackageReference Include="OutSystems.ExternalLibraries.SDK" Version="1.7.0" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.12" />
+
+    <!-- Local inference (CPU). Ships libonnxruntime.so for linux-x64. -->
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.32.0" />
+
+    <!-- Imaging. NoDependencies = libSkiaSharp.so without fontconfig, safe in minimal containers. -->
+    <PackageReference Include="SkiaSharp" Version="4.159.0" />
+    <PackageReference Include="SkiaSharp.NativeAssets.Linux.NoDependencies" Version="4.159.0" />
+    <PackageReference Include="BitMiracle.LibTiff.NET" Version="2.4.660" />
+
+    <!-- PDF: PdfPig = text layer (managed); PDFtoImage = PDFium page rendering for scans. -->
+    <PackageReference Include="PdfPig" Version="0.1.16" />
+    <PackageReference Include="PDFtoImage" Version="6.0.0" />
+
+    <!-- Office -->
+    <PackageReference Include="DocumentFormat.OpenXml" Version="3.5.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Local models travel inside the library ZIP, next to LocalDocumentOcr.dll. -->
+    <None Include="models\**\*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Remove="models\**\*.yml.bak" />
+  </ItemGroup>
+
+  <!-- The ONNX Runtime package copies its Windows DLLs whenever the build runs on Windows, even for a
+       linux-x64 publish. Drop them (and debug/doc files) so the ODC upload ZIP carries only what runs there. -->
+  <Target Name="TrimLinuxPublish" AfterTargets="Publish" Condition="$(RuntimeIdentifier.StartsWith('linux'))">
+    <Delete Files="$(PublishDir)onnxruntime.dll;$(PublishDir)onnxruntime_providers_shared.dll;$(PublishDir)$(AssemblyName).pdb;$(PublishDir)$(AssemblyName).xml" />
+  </Target>
+
+</Project>

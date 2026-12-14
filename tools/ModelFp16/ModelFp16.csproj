@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Halves ONNX model files: stores large fp32 weights as fp16 plus a Cast back to fp32. ONNX Runtime folds
+       the Casts when it loads the model, so inference still runs in fp32 at the same speed. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+</Project>

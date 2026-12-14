@@ -1,0 +1,12 @@
+<Solution>
+  <Folder Name="/local-test/">
+    <Project Path="local-test/LocalTestRunner/LocalTestRunner.csproj" />
+  </Folder>
+  <Folder Name="/src/">
+    <Project Path="src/LocalDocumentOcr/LocalDocumentOcr.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/LocalDocumentOcr.IntegrationTests/LocalDocumentOcr.IntegrationTests.csproj" />
+    <Project Path="tests/LocalDocumentOcr.UnitTests/LocalDocumentOcr.UnitTests.csproj" />
+  </Folder>
+</Solution>

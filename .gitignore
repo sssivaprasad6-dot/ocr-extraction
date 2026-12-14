@@ -1,0 +1,15 @@
+# Build output
+bin/
+obj/
+dist/
+TestResults/
+*.user
+.vs/
+
+# Windows
+desktop.ini
+Thumbs.db
+
+# Sample documents and OCR output (personal data, kept local)
+samples/
+local-test/output/

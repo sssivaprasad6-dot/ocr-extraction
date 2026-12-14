@@ -1,0 +1,79 @@
+{
+  "comment": "Local model registry. Paths are relative to this folder. Swap or add models here without code changes. All models are Apache-2.0. Fetch them with tools/fetch-models.sh (or .ps1).",
+  "detector": {
+    "id": "PP-OCRv6_small_det",
+    "path": "det/ppocrv6_small_det.onnx",
+    "maxSideLen": 1920,
+    "minSideLen": 960,
+    "binaryThreshold": 0.3,
+    "boxThreshold": 0.5,
+    "unclipRatio": 1.6,
+    "minBoxSize": 3
+  },
+  "orientation": {
+    "id": "PP-LCNet_x1_0_doc_ori",
+    "path": "cls/doc_ori.onnx",
+    "labels": [ 0, 90, 180, 270 ],
+    "minConfidence": 0.85
+  },
+  "recognizers": [
+    {
+      "id": "latin",
+      "engine": "onnx-ctc",
+      "model": "PP-OCRv6_small_rec",
+      "path": "rec/latin/rec.onnx",
+      "dict": "rec/latin/rec.yml",
+      "scripts": [ "Latin" ],
+      "allowedScripts": [ "Latin", "Common" ],
+      "note": "Best local printed + handwritten English. Its dictionary also holds CJK; those classes are masked out."
+    },
+    {
+      "id": "latin-fast",
+      "engine": "onnx-ctc",
+      "model": "PP-OCRv6_tiny_rec",
+      "path": "rec/latin-fast/rec.onnx",
+      "dict": "rec/latin-fast/rec.yml",
+      "scripts": [ "Latin" ],
+      "allowedScripts": [ "Latin", "Common" ],
+      "note": "Used when mode='fast': ~7x faster than PP-OCRv6 small, weaker on handwriting and small print."
+    },
+    {
+      "id": "devanagari",
+      "engine": "onnx-ctc",
+      "model": "devanagari_PP-OCRv5_mobile_rec",
+      "path": "rec/devanagari/rec.onnx",
+      "dict": "rec/devanagari/rec.yml",
+      "scripts": [ "Devanagari", "Latin" ]
+    },
+    {
+      "id": "tamil",
+      "engine": "onnx-ctc",
+      "model": "ta_PP-OCRv5_mobile_rec",
+      "path": "rec/ta/rec.onnx",
+      "dict": "rec/ta/rec.yml",
+      "scripts": [ "Tamil", "Latin" ]
+    },
+    {
+      "id": "telugu",
+      "engine": "onnx-ctc",
+      "model": "te_PP-OCRv5_mobile_rec",
+      "path": "rec/te/rec.onnx",
+      "dict": "rec/te/rec.yml",
+      "scripts": [ "Telugu", "Latin" ]
+    },
+    {
+      "id": "kannada",
+      "engine": "onnx-ctc",
+      "model": "ka_PP-OCRv4_rec_mobile",
+      "path": "rec/ka/rec.onnx",
+      "dict": "rec/ka/dict.txt",
+      "scripts": [ "Kannada", "Latin" ]
+    },
+    { "id": "bengali",   "engine": "tesseract", "model": "tessdata_fast/ben", "traineddata": "ben", "scripts": [ "Bengali" ] },
+    { "id": "assamese",  "engine": "tesseract", "model": "tessdata_fast/asm", "traineddata": "asm", "scripts": [ "Bengali" ] },
+    { "id": "gujarati",  "engine": "tesseract", "model": "tessdata_fast/guj", "traineddata": "guj", "scripts": [ "Gujarati" ] },
+    { "id": "gurmukhi",  "engine": "tesseract", "model": "tessdata_fast/pan", "traineddata": "pan", "scripts": [ "Gurmukhi" ] },
+    { "id": "odia",      "engine": "tesseract", "model": "tessdata_fast/ori", "traineddata": "ori", "scripts": [ "Odia" ] },
+    { "id": "malayalam", "engine": "tesseract", "model": "tessdata_fast/mal", "traineddata": "mal", "scripts": [ "Malayalam" ] }
+  ]
+}
