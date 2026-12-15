@@ -169,6 +169,49 @@ public class DigitalPdfTests
         var r2 = Run(MakePdf(), "agreement.pdf", options: new ExtractionOptions { StartPage = 2 });
         Assert.Equal(2, r2.GetProperty("pages")[0].GetProperty("pageNumber").GetInt32());
     }
+
+    [Fact]
+    public void Pdf_with_embedded_image_ocrs_both_text_layer_and_image()
+    {
+        RequireModels();
+        var b = new PdfDocumentBuilder();
+        var font = b.AddStandard14Font(Standard14Font.Helvetica);
+        var p = b.AddPage(UglyToad.PdfPig.Content.PageSize.A4);
+        p.AddText("DIGITAL COVER HEADER", 16, new PdfPoint(50, 780), font);
+        // >1500 chars of digital text + a compact (~10% area) embedded image must still trigger image OCR.
+        for (int i = 0; i < 28; i++)
+            p.AddText($"Digital body line {i + 1}: standard text layer content preserved verbatim.", 10, new PdfPoint(50, 750 - i * 13), font);
+
+        using var imgBmp = RenderLines(new[] { "EMBEDDED CODE ABC98765", "INR 55000 PAID" }, width: 650);
+        p.AddPng(Png(imgBmp), new PdfRectangle(50, 120, 440, 222));
+        var pdfBytes = b.Build();
+
+        var plan = JsonDocument.Parse(Engine.GetDocumentPlan(pdfBytes, "mixed.pdf", "en", "fast")).RootElement;
+        Assert.Equal("ocr", plan.GetProperty("pageKinds")[0].GetString());
+
+        var r = Run(pdfBytes, "mixed.pdf", "en", new ExtractionOptions { Fast = true, PdfRenderDpi = 150 });
+        var page = r.GetProperty("pages")[0];
+        Assert.Equal("pdf-text+ocr", page.GetProperty("source").GetString());
+        var text = page.GetProperty("text").GetString()!;
+        Assert.Contains("DIGITAL COVER HEADER", text);
+        Assert.Contains("ABC98765", text);
+        Assert.Contains("55000", text);
+    }
+
+    [Fact]
+    public void Pdf_with_tiny_icon_keeps_fast_text_layer()
+    {
+        var b = new PdfDocumentBuilder();
+        var font = b.AddStandard14Font(Standard14Font.Helvetica);
+        var p = b.AddPage(UglyToad.PdfPig.Content.PageSize.A4);
+        p.AddText("Pure digital invoice with small logo icon.", 12, new PdfPoint(50, 780), font);
+        using var icon = new SKBitmap(16, 16);
+        icon.Erase(SKColors.DarkBlue);
+        p.AddPng(Png(icon), new PdfRectangle(50, 740, 66, 756));
+
+        var r = Run(b.Build(), "icon.pdf", "en");
+        Assert.Equal("pdf-text", r.GetProperty("pages")[0].GetProperty("source").GetString());
+    }
 }
 
 public class OcrTests
@@ -222,6 +265,26 @@ public class OcrTests
         var text = AllText(r);
         Assert.Contains(line, text);
         Assert.Contains("2024/0042", text);
+    }
+
+    [Fact]
+    public void Wide_line_and_mixed_indic_work_in_fast_auto_mode()
+    {
+        RequireModels();
+        var font = IndicFont() ?? throw SkipException();
+        var lines = new List<string>
+        {
+            "Paragraph line 12: This is an agreement registered at Sub-Registrar Office No. 45, Pune.",
+            "जन्म तिथि / DOB : 22/08/1995",
+        };
+        for (int i = 0; i < 12; i++) lines.Add($"Additional English clause {i + 1}: Terms and conditions apply.");
+        using var bmp = RenderLines(lines, font, size: 28, width: 1500);
+        var r = Run(Png(bmp), "wide.png", "auto", new ExtractionOptions { Fast = true });
+        var text = AllText(r);
+        Assert.Contains("Sub-Registrar Office", text);
+        Assert.Contains("45, Pune", text);
+        Assert.Contains("जन्म तिथि", text);
+        Assert.Contains("22/08/1995", text);
     }
 
     private static Exception SkipException() { Assert.Skip("No Indic font available on this machine."); return null!; }

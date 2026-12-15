@@ -1,5 +1,6 @@
 <Solution>
   <Folder Name="/local-test/">
+    <Project Path="local-test/LocalOcrWeb/LocalOcrWeb.csproj" />
     <Project Path="local-test/LocalTestRunner/LocalTestRunner.csproj" />
   </Folder>
   <Folder Name="/src/">

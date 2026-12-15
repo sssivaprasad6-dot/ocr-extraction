@@ -28,15 +28,17 @@ internal sealed class TextDetector
         _inputName = session.InputMetadata.Keys.First();
     }
 
-    public List<DetectedBox> Detect(SKBitmap image)
+    public List<DetectedBox> Detect(SKBitmap image, int? maxSideOverride = null, int? minSideOverride = null)
     {
         // Pick the inference size: cap the long side (CPU/memory), lift tiny images (small print on ID
         // cards photographed at low resolution), and round to multiples of 32 as the network requires.
         int w = image.Width, h = image.Height;
+        int maxSide = maxSideOverride ?? _cfg.MaxSideLen;
+        int minSide = minSideOverride ?? _cfg.MinSideLen;
         float ratio = 1f;
         int longest = Math.Max(w, h);
-        if (longest > _cfg.MaxSideLen) ratio = (float)_cfg.MaxSideLen / longest;
-        else if (longest < _cfg.MinSideLen) ratio = Math.Min(2.5f, (float)_cfg.MinSideLen / longest);
+        if (longest > maxSide) ratio = (float)maxSide / longest;
+        else if (longest < minSide) ratio = Math.Min(2.5f, (float)minSide / longest);
         int rw = Math.Max(32, (int)MathF.Round(w * ratio / 32) * 32);
         int rh = Math.Max(32, (int)MathF.Round(h * ratio / 32) * 32);
 
@@ -76,16 +78,21 @@ internal sealed class TextDetector
         var buf = t.Buffer.Span;
         var ptr = (byte*)bmp.GetPixels().ToPointer();
         int stride = bmp.RowBytes;
+        float inv0 = 1f / (255f * Std[0]), off0 = Mean[0] / Std[0];
+        float inv1 = 1f / (255f * Std[1]), off1 = Mean[1] / Std[1];
+        float inv2 = 1f / (255f * Std[2]), off2 = Mean[2] / Std[2];
         for (int y = 0; y < h; y++)
         {
             var row = ptr + (long)y * stride;
+            int rowBase = y * w;
             for (int x = 0; x < w; x++)
             {
-                int i = y * w + x;
+                int i = rowBase + x;
+                int px = x * 4;
                 // Bgra8888: byte0=B, byte1=G, byte2=R.
-                buf[i] = (row[x * 4] / 255f - Mean[0]) / Std[0];
-                buf[plane + i] = (row[x * 4 + 1] / 255f - Mean[1]) / Std[1];
-                buf[2 * plane + i] = (row[x * 4 + 2] / 255f - Mean[2]) / Std[2];
+                buf[i] = row[px] * inv0 - off0;
+                buf[plane + i] = row[px + 1] * inv1 - off1;
+                buf[2 * plane + i] = row[px + 2] * inv2 - off2;
             }
         }
     }
@@ -98,6 +105,11 @@ internal sealed class TextDetector
         var labels = new int[prob.Length];
         var boxes = new List<DetectedBox>();
         var stack = new Stack<int>();
+        var rowMin = new int[h];
+        var rowMax = new int[h];
+        Array.Fill(rowMin, w);
+        Array.Fill(rowMax, -1);
+        var pts = new List<PointF>(64);
         int label = 0;
         const int MaxCandidates = 3000;
 
@@ -107,8 +119,7 @@ internal sealed class TextDetector
             label++;
 
             // Flood fill (4-connected), tracking each row's leftmost/rightmost pixel: enough for the hull.
-            var rowMin = new Dictionary<int, int>();
-            var rowMax = new Dictionary<int, int>();
+            int minY = h, maxY = -1;
             double scoreSum = 0;
             int count = 0;
             stack.Push(start);
@@ -119,8 +130,10 @@ internal sealed class TextDetector
                 int x = p % w, y = p / w;
                 scoreSum += prob[p];
                 count++;
-                if (!rowMin.TryGetValue(y, out var mn) || x < mn) rowMin[y] = x;
-                if (!rowMax.TryGetValue(y, out var mx) || x > mx) rowMax[y] = x;
+                if (y < minY) minY = y;
+                if (y > maxY) maxY = y;
+                if (x < rowMin[y]) rowMin[y] = x;
+                if (x > rowMax[y]) rowMax[y] = x;
 
                 if (x > 0) Visit(p - 1);
                 if (x < w - 1) Visit(p + 1);
@@ -128,28 +141,38 @@ internal sealed class TextDetector
                 if (y < h - 1) Visit(p + w);
             }
 
-            if (count < 4) continue;
-            float score = (float)(scoreSum / count);
-            if (score < _cfg.BoxThreshold) continue;
-
-            var pts = new List<PointF>(rowMin.Count * 4);
-            foreach (var (y, x0) in rowMin)
+            if (count >= 4)
             {
-                int x1 = rowMax[y];
-                // Use pixel corners so 1-pixel-high components still have area.
-                pts.Add(new PointF(x0, y)); pts.Add(new PointF(x0, y + 1));
-                pts.Add(new PointF(x1 + 1, y)); pts.Add(new PointF(x1 + 1, y + 1));
+                float score = (float)(scoreSum / count);
+                if (score >= _cfg.BoxThreshold)
+                {
+                    pts.Clear();
+                    for (int y = minY; y <= maxY; y++)
+                    {
+                        int x0 = rowMin[y], x1 = rowMax[y];
+                        if (x0 > x1) continue;
+                        // Use pixel corners so 1-pixel-high components still have area.
+                        pts.Add(new PointF(x0, y)); pts.Add(new PointF(x0, y + 1));
+                        pts.Add(new PointF(x1 + 1, y)); pts.Add(new PointF(x1 + 1, y + 1));
+                    }
+                    var hull = Geometry.ConvexHull(pts);
+                    var tight = Geometry.MinAreaRect(hull);
+                    if (Math.Min(tight.Width, tight.Height) >= _cfg.MinBoxSize)
+                    {
+                        // Unclip: grow the shrunk text kernel back to the full text extent.
+                        float area = Geometry.PolygonArea(tight);
+                        float perimeter = 2 * (tight.Width + tight.Height);
+                        float distance = perimeter > 0 ? area * _cfg.UnclipRatio / perimeter : 0;
+                        var expanded = Geometry.MinAreaRect(hull, distance);
+                        boxes.Add(new DetectedBox(expanded, score));
+                    }
+                }
             }
-            var hull = Geometry.ConvexHull(pts);
-            var tight = Geometry.MinAreaRect(hull);
-            if (Math.Min(tight.Width, tight.Height) < _cfg.MinBoxSize) continue;
-
-            // Unclip: grow the shrunk text kernel back to the full text extent.
-            float area = Geometry.PolygonArea(tight);
-            float perimeter = 2 * (tight.Width + tight.Height);
-            float distance = perimeter > 0 ? area * _cfg.UnclipRatio / perimeter : 0;
-            var expanded = Geometry.MinAreaRect(hull, distance);
-            boxes.Add(new DetectedBox(expanded, score));
+            if (maxY >= minY)
+            {
+                Array.Fill(rowMin, w, minY, maxY - minY + 1);
+                Array.Fill(rowMax, -1, minY, maxY - minY + 1);
+            }
         }
         return boxes;
 

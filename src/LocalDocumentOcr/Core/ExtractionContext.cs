@@ -32,12 +32,12 @@ internal sealed class ExtractionContext
     public required ExtractionResult Result { get; init; }
 
     private OcrSession? _ocr;
-    public OcrSession OcrSession => _ocr ??= new OcrSession(Plan, Deadline) { StrictNoise = Options.AgentText };
+    public OcrSession OcrSession => _ocr ??= new OcrSession(Plan, Deadline) { StrictNoise = Options.AgentText, Fast = Options.Fast };
     public OcrEngine Engine => OcrEngine.For(Registry);
     public bool OcrUsed => _ocr != null && _ocr.Used.Count > 0;
 
     /// <summary>Floor for the time an OCR page needs before we start it.</summary>
-    public static readonly TimeSpan MinTimePerOcrPage = TimeSpan.FromSeconds(6);
+    public static readonly TimeSpan MinTimePerOcrPage = TimeSpan.FromSeconds(5);
 
     private double _ocrPageMsTotal;
     private int _ocrPages;
@@ -49,8 +49,15 @@ internal sealed class ExtractionContext
     /// Time to reserve before starting another OCR page: the slowest of the floor and the observed average
     /// (+20 %), so a call stops cleanly with nextStartPage instead of being killed by ODC at 95 s.
     /// </summary>
-    public TimeSpan OcrPageReserve => _ocrPages == 0 ? MinTimePerOcrPage
-        : TimeSpan.FromMilliseconds(Math.Max(MinTimePerOcrPage.TotalMilliseconds, 1.2 * _ocrPageMsTotal / _ocrPages));
+    public TimeSpan OcrPageReserve
+    {
+        get
+        {
+            var floor = Options.Fast ? TimeSpan.FromSeconds(3) : MinTimePerOcrPage;
+            return _ocrPages == 0 ? floor
+                : TimeSpan.FromMilliseconds(Math.Max(floor.TotalMilliseconds, 1.2 * _ocrPageMsTotal / _ocrPages));
+        }
+    }
 
     public void Warn(string code, string message, int? page = null) => Result.Warnings.Add(new Issue(code, message, page));
 }

@@ -48,20 +48,26 @@ internal static class OnnxSessions
     private static string? MemOverride => Environment.GetEnvironmentVariable("LOCALOCR_ORT_MEM") is { Length: > 0 } v && v != "default" ? v : null;
 
     /// <param name="fullPath">Model file.</param>
-    /// <param name="largeActivations">True for the detector: no arena, so its peak is returned after each page.</param>
-    public static InferenceSession Get(string fullPath, bool largeActivations = false) =>
-        Cache.GetOrAdd(fullPath, p => new Lazy<InferenceSession>(() => Create(p, largeActivations), LazyThreadSafetyMode.ExecutionAndPublication)).Value;
+    /// <param name="largeActivations">True for the detector: no arena by default, so its peak is returned after each page.</param>
+    /// <param name="intraOpThreads">Optional thread override; CTC recognizers use 1 thread and parallelize across line crops.</param>
+    public static InferenceSession Get(string fullPath, bool largeActivations = false, int? intraOpThreads = null)
+    {
+        string key = intraOpThreads is int t ? $"{fullPath}#t{t}" : fullPath;
+        return Cache.GetOrAdd(key, _ => new Lazy<InferenceSession>(() => Create(fullPath, largeActivations, intraOpThreads), LazyThreadSafetyMode.ExecutionAndPublication)).Value;
+    }
 
-    public static bool IsLoaded(string fullPath) => Cache.TryGetValue(fullPath, out var l) && l.IsValueCreated;
+    public static bool IsLoaded(string fullPath) =>
+        Cache.TryGetValue(fullPath, out var l) && l.IsValueCreated
+        || Cache.Any(kv => kv.Key.StartsWith(fullPath + "#t", StringComparison.Ordinal) && kv.Value.IsValueCreated);
 
-    private static InferenceSession Create(string path, bool largeActivations)
+    private static InferenceSession Create(string path, bool largeActivations, int? intraOpThreads)
     {
         string mem = MemOverride ?? (largeActivations ? "none" : "arena");
         var o = new SessionOptions
         {
             GraphOptimizationLevel = OptLevel,
             ExecutionMode = ExecutionMode.ORT_SEQUENTIAL,
-            IntraOpNumThreads = Threads,
+            IntraOpNumThreads = intraOpThreads ?? Threads,
             InterOpNumThreads = 1,
             EnableMemoryPattern = mem.Contains("pattern"),
             EnableCpuMemArena = mem.Contains("arena"),

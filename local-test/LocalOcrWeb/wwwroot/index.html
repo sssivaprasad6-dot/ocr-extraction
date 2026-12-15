@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LocalDocumentOcr Studio</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%231d4ed8'/><text x='16' y='21' text-anchor='middle' font-size='12' font-family='sans-serif' font-weight='bold' fill='white'>OCR</text></svg>" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">OCR</div>
+      <div>
+        <h1>LocalDocumentOcr Studio</h1>
+        <p class="subtitle">Page-wise text, tables &amp; bounding boxes · 100% local</p>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <span class="pill pill-safe" title="No external APIs or cloud services are called">
+        <span class="dot dot-green"></span>
+        Offline · 0 External Calls
+      </span>
+      <button id="btnEngineInfo" class="btn btn-ghost" type="button">
+        <span id="engineStatusDot" class="dot"></span>
+        <span id="engineStatusText">Loading engine…</span>
+      </button>
+    </div>
+  </header>
+
+  <div class="workspace">
+    <aside class="sidebar">
+      <section class="panel">
+        <h2 class="panel-title">Document</h2>
+        <div id="dropZone" class="dropzone" tabindex="0" role="button" aria-label="Upload document">
+          <input id="fileInput" type="file" multiple hidden accept=".pdf,.png,.jpg,.jpeg,.webp,.tif,.tiff,.bmp,.gif,.docx,.txt" />
+          <div class="dropzone-icon" aria-hidden="true">📄</div>
+          <p class="dropzone-main">Drop PDF, Images, DOCX or TXT</p>
+          <p class="dropzone-sub">or <span class="link-like">browse files</span> (multi-image OK)</p>
+        </div>
+
+        <div class="sample-row">
+          <button id="btnSample" class="btn btn-outline btn-sm btn-full" type="button">
+            ✨ Load &amp; Run Sample Receipt
+          </button>
+        </div>
+
+        <div id="fileCard" class="file-card hidden">
+          <div class="file-card-header">
+            <strong id="fileName" class="file-name"></strong>
+            <span id="fileSize" class="file-size"></span>
+          </div>
+          <div id="odcSizeNote" class="file-note"></div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2 class="panel-title">Language Hints</h2>
+        <input id="langInput" class="input" type="text" value="auto" placeholder="e.g. hi,en or ta,en or auto" />
+        <div id="langChips" class="chip-grid" aria-label="Quick language selector">
+          <button type="button" class="chip active" data-lang="auto">auto</button>
+          <button type="button" class="chip" data-lang="en">en</button>
+          <button type="button" class="chip" data-lang="hi">hi</button>
+          <button type="button" class="chip" data-lang="mr">mr</button>
+          <button type="button" class="chip" data-lang="ta">ta</button>
+          <button type="button" class="chip" data-lang="te">te</button>
+          <button type="button" class="chip" data-lang="kn">kn</button>
+          <button type="button" class="chip" data-lang="ml">ml</button>
+          <button type="button" class="chip" data-lang="bn">bn</button>
+          <button type="button" class="chip" data-lang="as">as</button>
+          <button type="button" class="chip" data-lang="gu">gu</button>
+          <button type="button" class="chip" data-lang="pa">pa</button>
+          <button type="button" class="chip" data-lang="or">or</button>
+        </div>
+        <p class="hint-text">Auto runs Latin + Devanagari first and promotes detected scripts. Explicit hints run faster.</p>
+      </section>
+
+      <section class="panel">
+        <h2 class="panel-title">Pages to Extract</h2>
+        <input id="pageRangesInput" class="input" type="text" placeholder="All pages, or e.g. 1-4, 28-30" />
+        <div id="pagePresets" class="preset-row hidden">
+          <button type="button" class="chip" data-preset="all">All</button>
+          <button type="button" class="chip" data-preset="edges">First 4 + Last 3</button>
+          <button type="button" class="chip" data-preset="first5">First 5</button>
+          <button type="button" class="chip" data-preset="last5">Last 5</button>
+          <button type="button" class="chip" data-preset="clear">Clear</button>
+        </div>
+        <div id="pagePickerGrid" class="page-picker-grid hidden" aria-label="Click pages to include"></div>
+        <p id="pageSelectSummary" class="hint-text">Leave blank for all pages, or enter ranges like <code>1-4, 28-30</code>.</p>
+      </section>
+
+      <section class="panel">
+        <h2 class="panel-title">Options</h2>
+
+        <label class="field-label">Mode</label>
+        <div class="segmented" role="group" aria-label="Recognition mode">
+          <button type="button" class="seg-btn" data-mode="accurate">Accurate (200 DPI)</button>
+          <button type="button" class="seg-btn active" data-mode="fast">Fast (150 DPI)</button>
+        </div>
+
+        <label class="field-label">Output Format</label>
+        <div class="segmented" role="group" aria-label="Output format">
+          <button type="button" class="seg-btn active" data-format="json">Structured JSON</button>
+          <button type="button" class="seg-btn" data-format="agent">Agent Text</button>
+        </div>
+
+        <div class="two-col">
+          <div>
+            <label class="field-label" for="budgetInput">Budget (sec)</label>
+            <input id="budgetInput" class="input" type="number" min="5" max="1800" value="180" title="Max total extraction time (default 180s = 3 mins)" />
+          </div>
+          <div class="checkbox-col">
+            <label class="checkbox-label">
+              <input id="runAllCheckbox" type="checkbox" checked />
+              <span>Auto-continue pages</span>
+            </label>
+          </div>
+        </div>
+
+        <label class="checkbox-label">
+          <input id="lineDetailsCheckbox" type="checkbox" checked />
+          <span>Include line boxes &amp; segments</span>
+        </label>
+      </section>
+
+      <div class="action-stack">
+        <button id="btnExtract" class="btn btn-primary btn-full" type="button" disabled>
+          Extract Document
+        </button>
+        <button id="btnPlan" class="btn btn-outline btn-full" type="button" disabled>
+          Plan Pages (No OCR)
+        </button>
+      </div>
+    </aside>
+
+    <main class="stage">
+      <div id="loadingBanner" class="loading-banner hidden" role="status" aria-live="polite">
+        <div class="spinner" aria-hidden="true"></div>
+        <div>
+          <strong id="loadingTitle">Running local OCR…</strong>
+          <div id="loadingDetail" class="loading-sub">Processing pages on CPU with bundled models.</div>
+        </div>
+        <span id="elapsedTimer" class="timer">0.0s</span>
+      </div>
+
+      <div id="emptyState" class="empty-state">
+        <div class="empty-card">
+          <h2>Ready for local document extraction</h2>
+          <p>
+            Upload a scanned or digital <strong>PDF</strong>, <strong>image</strong> (PNG, JPEG, WEBP, TIFF, BMP, GIF),
+            <strong>DOCX</strong>, or <strong>TXT</strong> file. Everything runs in-process on your machine using
+            PaddleOCR ONNX models, Tesseract LSTM, PDFium, PdfPig, and OpenXML.
+          </p>
+          <div class="empty-actions">
+            <button id="btnEmptyBrowse" class="btn btn-primary" type="button">Choose File</button>
+            <button id="btnEmptySample" class="btn btn-outline" type="button">Try Sample Receipt</button>
+          </div>
+        </div>
+      </div>
+
+      <section id="planSection" class="card hidden">
+        <div class="card-header">
+          <div>
+            <h2>Document Plan</h2>
+            <p id="planSubtitle" class="muted"></p>
+          </div>
+          <button id="btnClosePlan" class="btn btn-ghost btn-sm" type="button">Dismiss</button>
+        </div>
+        <div id="planMetrics" class="kpi-grid"></div>
+        <div id="planPageKinds" class="page-kinds"></div>
+        <div id="planCallsWrap" class="plan-calls-wrap"></div>
+      </section>
+
+      <section id="resultSection" class="results-wrap hidden">
+        <div id="kpiStrip" class="kpi-grid"></div>
+        <div id="issuesBanner" class="issues-wrap hidden"></div>
+
+        <div id="splitView" class="split-view">
+          <section id="previewPane" class="card preview-pane">
+            <div class="pane-toolbar">
+              <div class="page-nav">
+                <button id="btnPrevPage" class="btn btn-ghost btn-sm" type="button" title="Previous page">◀</button>
+                <select id="pageSelect" class="select-sm" aria-label="Select page"></select>
+                <button id="btnNextPage" class="btn btn-ghost btn-sm" type="button" title="Next page">▶</button>
+              </div>
+              <div class="overlay-toggles">
+                <label class="toggle-pill"><input id="toggleLineBoxes" type="checkbox" checked /> Lines</label>
+                <label class="toggle-pill"><input id="toggleTableBoxes" type="checkbox" checked /> Tables</label>
+                <button id="btnZoomToggle" class="btn btn-ghost btn-sm" type="button">Zoom: Fit</button>
+              </div>
+            </div>
+            <div id="pageMetaRow" class="page-meta-row"></div>
+            <div id="previewScroll" class="preview-scroll">
+              <div id="previewStage" class="preview-stage">
+                <img id="previewImage" alt="Document page preview" />
+                <svg id="overlaySvg" class="overlay-svg" viewBox="0 0 1 1" preserveAspectRatio="none"></svg>
+                <div id="boxTooltip" class="box-tooltip hidden"></div>
+              </div>
+              <div id="noPreviewNote" class="no-preview hidden">
+                Visual page preview is available for PDF, TIFF, and image files.
+              </div>
+            </div>
+          </section>
+
+          <section class="card inspector-pane">
+            <div class="tabs-bar">
+              <div class="tabs" role="tablist">
+                <button type="button" class="tab active" data-tab="text" role="tab">Text</button>
+                <button type="button" class="tab" data-tab="lines" role="tab">Lines <span id="tabLinesCount" class="count-badge">0</span></button>
+                <button type="button" class="tab" data-tab="tables" role="tab">Tables <span id="tabTablesCount" class="count-badge">0</span></button>
+                <button type="button" class="tab" data-tab="json" role="tab">Raw JSON</button>
+              </div>
+              <div class="export-actions">
+                <button id="btnCopyActive" class="btn btn-ghost btn-sm" type="button">Copy</button>
+                <button id="btnDownloadTxt" class="btn btn-ghost btn-sm" type="button">.txt</button>
+                <button id="btnDownloadJson" class="btn btn-ghost btn-sm" type="button">.json</button>
+              </div>
+            </div>
+
+            <div id="tabText" class="tab-panel active">
+              <pre id="textOutput" class="text-output"></pre>
+            </div>
+
+            <div id="tabLines" class="tab-panel">
+              <div class="lines-filter-row">
+                <input id="lineSearchInput" class="input input-sm" type="search" placeholder="Filter lines by text or script…" />
+                <span id="linesSummary" class="muted"></span>
+              </div>
+              <div id="linesList" class="lines-list"></div>
+            </div>
+
+            <div id="tabTables" class="tab-panel">
+              <div id="tablesList" class="tables-list"></div>
+            </div>
+
+            <div id="tabJson" class="tab-panel">
+              <pre id="jsonOutput" class="json-output"></pre>
+            </div>
+          </section>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="engineModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="engineModalTitle">
+    <div class="modal-backdrop" id="engineModalBackdrop"></div>
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2 id="engineModalTitle">Engine &amp; Installed Models</h2>
+        <button id="btnCloseEngineModal" class="btn btn-ghost btn-sm" type="button">✕</button>
+      </div>
+      <div id="engineModalBody" class="modal-body"></div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

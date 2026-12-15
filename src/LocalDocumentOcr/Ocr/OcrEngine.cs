@@ -39,6 +39,8 @@ internal sealed class OcrSession
 
     /// <summary>Agent output: also drop uncertain and short low-confidence readings (seals, signatures, artwork).</summary>
     public bool StrictNoise { get; init; }
+    public bool Fast { get; init; }
+    public int FallbackProbedPages { get; set; }
 
     public string LatinId => Plan.LatinId;
 
@@ -143,7 +145,12 @@ internal sealed class OcrEngine
             if (!_registry.FileExists(cfg.Path) || !_registry.FileExists(cfg.Dict))
                 return (null, $"Model files for '{id}' are missing ({cfg.Path}, {cfg.Dict}).");
             var dict = CharDictionary.Load(_registry.Resolve(cfg.Dict!));
-            var session = OnnxSessions.Get(_registry.Resolve(cfg.Path!));
+            int? recThreads = Environment.GetEnvironmentVariable("LOCALOCR_THREADS") == null
+                && Environment.GetEnvironmentVariable("LOCALOCR_REC_BATCH") == null
+                && Environment.ProcessorCount > 1
+                ? 1
+                : null;
+            var session = OnnxSessions.Get(_registry.Resolve(cfg.Path!), intraOpThreads: recThreads);
             return (new OnnxCtcRecognizer(id, cfg.Model ?? id, cfg.Scripts, session, dict, cfg.AllowedScripts), null);
         }
         catch (Exception ex)
@@ -155,6 +162,7 @@ internal sealed class OcrEngine
     public OcrPageOutput RecognizePage(SKBitmap page, OcrSession session, bool detectOrientation = true)
     {
         var output = new OcrPageOutput();
+        var pageSw = Stopwatch.StartNew();
         var tsw = Stopwatch.StartNew();
         void Tm(string what) { if (Debug) Console.Error.WriteLine($"  [time] {what}: {tsw.ElapsedMilliseconds} ms"); tsw.Restart(); }
         var detector = _detector.Value ?? throw new InvalidOperationException("Text detection model is missing.");
@@ -180,7 +188,9 @@ internal sealed class OcrEngine
             output.ImageHeight = work.Height;
 
             // 2. Detection.
-            var boxes = detector.Detect(work);
+            var boxes = session.Fast
+                ? detector.Detect(work, maxSideOverride: 960, minSideOverride: 480)
+                : detector.Detect(work, maxSideOverride: 1280, minSideOverride: 640);
             Tm($"detection ({boxes.Count} boxes, {work.Width}x{work.Height})");
             if (boxes.Count == 0) return output;
 
@@ -217,16 +227,70 @@ internal sealed class OcrEngine
             }
 
             var indicIds = session.IndicPrimaryIds.ToList();
-            bool latinFirst = indicIds.Count == 0;
-            if (latinFirst)
+            if (indicIds.Count == 0)
             {
                 Run(session.LatinId, all);
-                var unsure = all.Where(i => cands[i].Count == 0 || cands[i].Max(c => c.R.Confidence) < LatinTrustThreshold).ToList();
-                foreach (var id in indicIds) Run(id, unsure);
+            }
+            else if (session.Plan.IsAuto && session.ActiveIndic == null && all.Count > 12)
+            {
+                // Dense auto page 1: run Latin first, then probe up to 3-5 suspect/mixed lines with Devanagari
+                // so English pages stay well under 3s while mixed "Hindi / English" lines are still caught.
+                Run(session.LatinId, all);
+                var suspect = all
+                    .Where(i => IsIndicProbeCandidate(cands[i].FirstOrDefault(), crops[i]))
+                    .ToList();
+                var mixedOrModerate = all
+                    .Where(i => !suspect.Contains(i) && cands[i].FirstOrDefault() is { } c
+                        && (c.R.Confidence < 0.94f || HasLetterSlashMix(c.R.Text)))
+                    .ToList();
+
+                int targetProbe = suspect.Count > 0 ? 5 : 3;
+                var probePool = new List<int>(targetProbe);
+                foreach (var idx in SelectProbeLines(suspect, crops, targetProbe))
+                    if (probePool.Count < targetProbe) probePool.Add(idx);
+                if (probePool.Count < targetProbe && mixedOrModerate.Count > 0)
+                {
+                    foreach (var idx in SelectProbeLines(mixedOrModerate, crops, targetProbe - probePool.Count))
+                        if (!probePool.Contains(idx)) probePool.Add(idx);
+                }
+
+                if (probePool.Count > 0)
+                {
+                    foreach (var id in indicIds)
+                    {
+                        Run(id, probePool);
+                        if (probePool.Any(i => FindIndic(cands[i]) != null))
+                        {
+                            var probeSet = probePool.ToHashSet();
+                            var rest = all.Where(i => !probeSet.Contains(i)
+                                && (IsIndicProbeCandidate(cands[i].FirstOrDefault(), crops[i])
+                                    || (cands[i].FirstOrDefault()?.R.Confidence ?? 0) < 0.97f
+                                    || HasLetterSlashMix(cands[i].FirstOrDefault()?.R.Text ?? ""))).ToList();
+                            Run(id, rest);
+                        }
+                    }
+                }
             }
             else
             {
-                foreach (var id in indicIds) Run(id, all);
+                foreach (var id in indicIds)
+                {
+                    if (session.Fast && session.Plan.IsAuto && id == "devanagari"
+                        && session.ScriptHistory.GetValueOrDefault(id) == 0 && all.Count > 12)
+                    {
+                        var probe = SelectProbeLines(all, crops, 6);
+                        Run(id, probe);
+                        if (probe.Any(i => FindIndic(cands[i]) != null))
+                        {
+                            var probeSet = probe.ToHashSet();
+                            Run(id, all.Where(i => !probeSet.Contains(i)).ToList());
+                        }
+                    }
+                    else
+                    {
+                        Run(id, all);
+                    }
+                }
                 var latinOnly = all.Where(i => FindIndic(cands[i]) == null).ToList();
                 Run(session.LatinId, latinOnly);
             }
@@ -244,23 +308,87 @@ internal sealed class OcrEngine
             }
 
             // 6. Fallback scripts for unsure lines.
-            var unsureLines = all.Where(i => (best[i]?.R.Confidence ?? 0) < FallbackThreshold && !vertical[i])
+            var unsureLines = all.Where(i => IsFallbackCandidate(best[i], crops[i]) && !vertical[i])
                 .Take(MaxFallbackLinesPerPage).ToList();
+            int cleanResolved = crops.Count - unsureLines.Count;
+            bool docScriptLocked = session.ScriptHistory.Values.Any(c => c >= 5) && session.ActiveIndic is { Count: > 0 };
+            int primaryIndicWins = Enumerable.Range(0, crops.Count)
+                .Count(i => best[i] != null && best[i]!.Rec.Id != session.LatinId && IsIndicReading(best[i]!.R, 0.2f));
+            bool pageFallbackLocked = primaryIndicWins >= 5;
+            bool bengaliZero = false;
+            bool probedAnyFallback = false;
             foreach (var id in unsureLines.Count > 0 ? session.FallbackIds.ToList() : new List<string>())
             {
                 // Lines an earlier fallback already resolved with confidence are not re-read.
-                unsureLines = unsureLines.Where(i => (best[i]?.R.Confidence ?? 0) < FallbackThreshold).ToList();
+                unsureLines = unsureLines.Where(i => IsFallbackCandidate(best[i], crops[i])).ToList();
                 if (unsureLines.Count == 0) break;
+
+                bool seenBefore = session.ScriptHistory.GetValueOrDefault(id) > 0;
+                bool isTesseract = id is "bengali" or "assamese" or "gujarati" or "gurmukhi" or "odia" or "malayalam";
+                int veryLowWide = unsureLines.Count(i => (best[i]?.R.Confidence ?? 0) < 0.72f && crops[i].Width >= 60);
+                if (!seenBefore)
+                {
+                    if (id == "assamese" && bengaliZero) continue;
+                    // Once the document or current page already locked onto an Indic script, skip probing
+                    // brand-new unseen scripts unless a real multi-line block (< 0.72 conf, wide crops) remains.
+                    if ((docScriptLocked || pageFallbackLocked) && veryLowWide < 10) continue;
+                    // On multi-line pages, 1-2 low-confidence lines are typically seals/signatures/noise, not another script.
+                    if (crops.Count >= 8 && veryLowWide < 3) continue;
+                    // If >80% of a dense page already read cleanly, avoid loading slow Tesseract models for a couple outliers.
+                    if (isTesseract && cleanResolved >= 10 && veryLowWide * 5 < crops.Count) continue;
+                    if (isTesseract && session.FallbackProbedPages >= 1 && session.ScriptHistory.Values.Sum() == 0 && veryLowWide < 8) continue;
+                    if (isTesseract && session.Fast && session.ScriptHistory.Values.Sum() == 0 && veryLowWide < 4 && pageSw.ElapsedMilliseconds > 2200) continue;
+                }
+
                 if (stop()) { output.Partial = true; break; }
                 var (rec, _) = GetRecognizer(id);
                 if (rec == null) continue;
-                var res = Fix(rec.Recognize(unsureLines.Select(i => crops[i]).ToList(), stop));
+                probedAnyFallback = true;
+
+                List<int> targetLines = unsureLines;
+                int pageWins = 0;
+                int probeLimit = isTesseract ? 2 : 4;
+                if (!seenBefore && unsureLines.Count > probeLimit)
+                {
+                    // Probe a small spread of wide text lines first so wrong scripts fail fast.
+                    var probe = SelectProbeLines(unsureLines, crops, probeLimit);
+                    var probeSet = probe.ToHashSet();
+                    var probeRes = Fix(rec.Recognize(probe.Select(i => crops[i]).ToList(), stop));
+                    session.Used.Add(id);
+                    for (int k = 0; k < probeRes.Length; k++)
+                    {
+                        int lineIdx = probe[k];
+                        var cur = best[lineIdx]?.R.Confidence ?? 0;
+                        if (IsIndicReading(probeRes[k], 0.5f) && rec.Scripts.Contains(Scripts.Dominant(probeRes[k].Text))
+                            && probeRes[k].Confidence > cur + 0.05f && probeRes[k].Confidence >= 0.5f)
+                        {
+                            best[lineIdx] = new Candidate(probeRes[k], rec);
+                            pageWins++;
+                        }
+                    }
+                    Tm($"probe {id} on {probe.Count}/{unsureLines.Count} lines ({pageWins} wins)");
+                    if (pageWins == 0)
+                    {
+                        if (id == "bengali") bengaliZero = true;
+                        continue;
+                    }
+                    session.FallbackWins[id] = session.FallbackWins.GetValueOrDefault(id) + pageWins;
+                    if (session.FallbackWins[id] >= 3 && !session.Promoted.Contains(id)) session.Promoted.Add(id);
+                    targetLines = unsureLines.Where(i => !probeSet.Contains(i)).ToList();
+                    if (targetLines.Count == 0)
+                    {
+                        if (pageWins >= 5) pageFallbackLocked = true;
+                        continue;
+                    }
+                }
+
+                var res = Fix(rec.Recognize(targetLines.Select(i => crops[i]).ToList(), stop));
                 session.Used.Add(id);
-                Tm($"fallback {id} on {unsureLines.Count} lines");
+                Tm($"fallback {id} on {targetLines.Count} lines");
                 int wins = 0;
                 for (int k = 0; k < res.Length; k++)
                 {
-                    int i = unsureLines[k];
+                    int i = targetLines[k];
                     var cur = best[i]?.R.Confidence ?? 0;
                     // A fallback must read real text in its own Indic script and clearly beat the current reading.
                     if (!IsIndicReading(res[k], 0.5f) || !rec.Scripts.Contains(Scripts.Dominant(res[k].Text))) continue;
@@ -269,10 +397,17 @@ internal sealed class OcrEngine
                 }
                 if (wins > 0)
                 {
+                    pageWins += wins;
                     session.FallbackWins[id] = session.FallbackWins.GetValueOrDefault(id) + wins;
                     if (session.FallbackWins[id] >= 3 && !session.Promoted.Contains(id)) session.Promoted.Add(id);
                 }
+                else if (id == "bengali" && pageWins == 0)
+                {
+                    bengaliZero = true;
+                }
+                if (pageWins >= 5) pageFallbackLocked = true;
             }
+            if (probedAnyFallback && crops.Count >= 10) session.FallbackProbedPages++;
 
             if (Debug)
                 for (int i = 0; i < crops.Count; i++)
@@ -288,7 +423,7 @@ internal sealed class OcrEngine
             //    others stay available as fallbacks for unsure lines.
             foreach (var g in best.Where(b => b != null && b.Rec.Id != session.LatinId && IsIndicReading(b.R, 0.2f)).GroupBy(b => b!.Rec.Id))
                 session.ScriptHistory[g.Key] = session.ScriptHistory.GetValueOrDefault(g.Key) + g.Count();
-            if (crops.Count >= 8 && !output.Partial)
+            if (crops.Count >= 4 && !output.Partial)
             {
                 session.ActiveIndic = best
                     .Where(b => b != null && b.Rec.Id != session.LatinId && IsIndicReading(b.R, 0.2f))
@@ -309,6 +444,75 @@ internal sealed class OcrEngine
             if (!ReferenceEquals(work, page)) work.Dispose();
         }
         return output;
+    }
+
+    private static bool IsIndicProbeCandidate(Candidate? best, SKBitmap crop)
+    {
+        if (best == null || string.IsNullOrWhiteSpace(best.R.Text)) return true;
+        if (best.R.ForeignRatio >= 0.05f) return true;
+        if (HasSuspiciousLatinReading(best.R.Text, crop)) return true;
+        if (best.R.Confidence >= 0.86f) return false;
+        if (best.R.Confidence >= 0.78f && IsCleanLatinWords(best.R.Text)) return false;
+        return true;
+    }
+
+    private static bool HasSuspiciousLatinReading(string text, SKBitmap crop)
+    {
+        foreach (char ch in text)
+        {
+            if (ch > 0x00FF) return true;
+        }
+        // Mixed Indic+Latin lines where the Latin recognizer dropped a leading Indic phrase often start
+        // with "/" or ":" while having wide crop width relative to emitted characters.
+        if (crop.Width >= 4 * Math.Max(1, crop.Height) && text.Length >= 2 && text[0] is '/' or ':')
+            return true;
+        return false;
+    }
+
+    private static bool HasLetterSlashMix(string text)
+    {
+        for (int i = 0; i < text.Length; i++)
+        {
+            if (text[i] != '/') continue;
+            bool leftLetter = i > 0 && char.IsLetter(text[i - 1]);
+            bool rightLetter = i + 1 < text.Length && char.IsLetter(text[i + 1]);
+            if (leftLetter || rightLetter) return true;
+        }
+        return false;
+    }
+
+    private static bool IsFallbackCandidate(Candidate? best, SKBitmap crop)
+    {
+        if (crop.Width < 40 && crop.Height < 24) return false;
+        if (best == null) return true;
+        if (best.R.Confidence >= FallbackThreshold) return false;
+        // Clean English words at 0.78-0.84 confidence don't need 9 other Indic scripts tried on them,
+        // while digit/punctuation hallucinations on Indic text (e.g. "0:530.410:550.43") still go to fallback.
+        if (best.R.Confidence >= 0.78f && best.R.ForeignRatio < 0.1f && IsCleanLatinWords(best.R.Text))
+            return false;
+        return true;
+    }
+
+    private static bool IsCleanLatinWords(string text)
+    {
+        int asciiLetters = 0;
+        foreach (char ch in text)
+        {
+            if (char.IsAsciiLetter(ch)) asciiLetters++;
+            else if (ch > 0x024F) return false;
+        }
+        return asciiLetters >= 3;
+    }
+
+    private static List<int> SelectProbeLines(List<int> unsureLines, List<SKBitmap> crops, int count)
+    {
+        var wide = unsureLines.Where(i => crops[i].Width >= 60).ToList();
+        var pool = wide.Count >= count ? wide : unsureLines;
+        if (pool.Count <= count) return pool;
+        var sample = new List<int>(count);
+        for (int s = 0; s < count; s++)
+            sample.Add(pool[(int)((long)s * (pool.Count - 1) / (count - 1))]);
+        return sample;
     }
 
     private static Recognition[] Fix(Recognition[] rs)

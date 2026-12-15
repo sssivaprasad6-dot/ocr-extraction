@@ -151,7 +151,9 @@ public class DocumentOcr : IDocumentOcr
             : "success";
 
         _logger.LogInformation("LocalDocumentOcr: {Status}, {Pages} page(s), {Ms} ms", result.Status, proc.PagesProcessed, proc.DurationMs);
-        long budget = PayloadGuard.OutputBudget(inputSize);
+        long budget = Environment.GetEnvironmentVariable("LOCALOCR_NO_PAYLOAD_LIMIT") == "1"
+            ? long.MaxValue / 2
+            : PayloadGuard.OutputBudget(inputSize);
         return options.AgentText ? AgentFormatter.Render(result, budget) : PayloadGuard.Fit(result, budget);
     }
 

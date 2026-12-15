@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <!-- Local-only web UI for LocalDocumentOcr. Not part of the ODC upload package. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>LocalOcrWeb</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <NoWarn>$(NoWarn);CA1416</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\LocalDocumentOcr\LocalDocumentOcr.csproj" />
+  </ItemGroup>
+
+  <!-- Copy local-only Windows Tesseract DLLs alongside LocalDocumentOcr.dll so Bengali/Assamese/Gujarati/Gurmukhi/Odia/Malayalam work out of the box. -->
+  <ItemGroup Condition="$([MSBuild]::IsOSPlatform('Windows'))">
+    <None Include="..\native\win-x64\*.dll" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!-- Copy wwwroot into the build/publish output so LocalOcrWeb.exe serves the UI regardless of working directory or ASPNETCORE_ENVIRONMENT. -->
+  <Target Name="CopyWwwrootToOutput" AfterTargets="Build">
+    <ItemGroup>
+      <_WwwrootAsset Include="wwwroot\**\*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_WwwrootAsset)" DestinationFiles="@(_WwwrootAsset->'$(OutDir)wwwroot\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+  </Target>
+
+</Project>

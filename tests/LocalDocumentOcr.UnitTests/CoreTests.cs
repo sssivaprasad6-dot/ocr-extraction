@@ -113,6 +113,7 @@ public class LanguagePlanTests
     {
         Assert.Equal("latin-fast", LanguagePlan.Parse("en", _ => true, fast: true).LatinId);
         Assert.Equal("latin", LanguagePlan.Parse("en", id => id != "latin-fast", fast: true).LatinId);
+        Assert.Equal(new[] { "latin-fast", "devanagari" }, LanguagePlan.Parse("auto", _ => true, fast: true).Primary);
     }
 }
 

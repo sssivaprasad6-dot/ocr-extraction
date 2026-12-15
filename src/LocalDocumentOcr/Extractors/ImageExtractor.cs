@@ -22,8 +22,16 @@ internal static class ImageExtractor
             PageResult page;
             try
             {
-                using var bmp = ImageLoader.DecodeFrame(ctx.Bytes, ctx.Format, p - 1);
-                page = OcrBitmapPage(ctx, bmp, p, "ocr");
+                using var decoded = ImageLoader.DecodeFrame(ctx.Bytes, ctx.Format, p - 1);
+                var work = ctx.Options.Fast ? BitmapOps.LimitSize(decoded, 2200, out _) : decoded;
+                try
+                {
+                    page = OcrBitmapPage(ctx, work, p, "ocr");
+                }
+                finally
+                {
+                    if (!ReferenceEquals(work, decoded)) work.Dispose();
+                }
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {

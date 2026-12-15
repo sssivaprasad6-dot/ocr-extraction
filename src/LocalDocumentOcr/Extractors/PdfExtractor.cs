@@ -33,7 +33,7 @@ internal static class PdfExtractor
         RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     private sealed record PageAnalysis(List<Fragment> Words, int Chars, float Garbled, bool LegacyFont,
-        float Invisible, float ImageCoverage, float Width, float Height, int Rotation);
+        float Invisible, float ImageCoverage, float Width, float Height, int Rotation, List<RectF> EmbeddedImages);
 
     /// <summary>How a page will be read. Shared by extraction and <see cref="Survey"/> so plans match what happens.</summary>
     internal readonly record struct PageKind(bool GoodText, bool ScannerLayer, bool Mixed)
@@ -48,7 +48,7 @@ internal static class PdfExtractor
         // Searchable scans carry an invisible OCR layer from the scanner. It is usually English-only and
         // drops Indic text, so it is re-OCR'd when time allows.
         bool scannerLayer = goodText && a!.Invisible >= 0.8f && a.ImageCoverage >= 0.5f;
-        bool mixed = goodText && !scannerLayer && a!.ImageCoverage >= 0.3f && a.Chars < 1500;
+        bool mixed = goodText && !scannerLayer && (a!.EmbeddedImages.Count > 0 || a.ImageCoverage >= 0.3f);
         return new PageKind(goodText, scannerLayer, mixed);
     }
 
@@ -184,20 +184,86 @@ internal static class PdfExtractor
             return ocrPage;
         }
 
-        // Mixed page: merge text-layer words with OCR lines that are not already covered by them.
-        var ocr = ctx.Engine.RecognizePage(bmp, ctx.OcrSession, detectOrientation: false);
-        float sx = a!.Width / ocr.ImageWidth, sy = a.Height / ocr.ImageHeight;
-        var merged = new List<Fragment>(a.Words);
-        foreach (var f in ocr.Fragments)
+        // Mixed page: OCR embedded image regions (fast localized path when images occupy <60% of the page,
+        // or full-page OCR when a large scan sits behind digital overlay text), then merge with text-layer words.
+        var merged = new List<Fragment>(a!.Words);
+        bool partial = false;
+        float pageArea = Math.Max(1f, a.Width * a.Height);
+        float embeddedArea = a.EmbeddedImages.Sum(r => r.Area);
+
+        if (a.EmbeddedImages.Count > 0 && embeddedArea < 0.60f * pageArea)
         {
-            var r = new RectF(f.Bounds.X0 * sx, f.Bounds.Y0 * sy, f.Bounds.X1 * sx, f.Bounds.Y1 * sy);
-            float covered = a.Words.Sum(w => w.Bounds.IntersectionArea(r));
-            if (covered < 0.3f * r.Area) merged.Add(f with { Bounds = r });
+            float bmpToPtX = a.Width / bmp.Width;
+            float bmpToPtY = a.Height / bmp.Height;
+            foreach (var ir in a.EmbeddedImages)
+            {
+                float pad = 4f;
+                float rx0 = Math.Max(0f, ir.X0 - pad), ry0 = Math.Max(0f, ir.Y0 - pad);
+                float rx1 = Math.Min(a.Width, ir.X1 + pad), ry1 = Math.Min(a.Height, ir.Y1 + pad);
+                int px0 = Math.Clamp((int)MathF.Floor(rx0 / bmpToPtX), 0, bmp.Width - 1);
+                int py0 = Math.Clamp((int)MathF.Floor(ry0 / bmpToPtY), 0, bmp.Height - 1);
+                int px1 = Math.Clamp((int)MathF.Ceiling(rx1 / bmpToPtX), px0 + 1, bmp.Width);
+                int py1 = Math.Clamp((int)MathF.Ceiling(ry1 / bmpToPtY), py0 + 1, bmp.Height);
+                int cw = px1 - px0, ch = py1 - py0;
+                if (cw < 24 || ch < 16) continue;
+
+                using var sub = new SKBitmap(new SKImageInfo(cw, ch, SKColorType.Bgra8888, SKAlphaType.Opaque));
+                using (var canvas = new SKCanvas(sub))
+                {
+                    canvas.Clear(SKColors.White);
+                    using var img = SKImage.FromBitmap(bmp);
+                    canvas.DrawImage(img, new SKRect(px0, py0, px1, py1), new SKRect(0, 0, cw, ch), SKSamplingOptions.Default);
+
+                    // White-out digital text words that lie cleanly inside this image region so OCR focuses on raster text.
+                    using var whitePaint = new SKPaint { Color = SKColors.White, Style = SKPaintStyle.Fill };
+                    foreach (var w in a.Words)
+                    {
+                        float inter = w.Bounds.IntersectionArea(ir);
+                        if (w.Bounds.Area > 0 && inter >= 0.8f * w.Bounds.Area)
+                        {
+                            float wx0 = w.Bounds.X0 / bmpToPtX - px0 + 1;
+                            float wy0 = w.Bounds.Y0 / bmpToPtY - py0 + 1;
+                            float wx1 = w.Bounds.X1 / bmpToPtX - px0 - 1;
+                            float wy1 = w.Bounds.Y1 / bmpToPtY - py0 - 1;
+                            if (wx1 > wx0 && wy1 > wy0)
+                                canvas.DrawRect(wx0, wy0, wx1 - wx0, wy1 - wy0, whitePaint);
+                        }
+                    }
+                }
+
+                if (!HasVisualContent(sub)) continue;
+                var ocr = ctx.Engine.RecognizePage(sub, ctx.OcrSession, detectOrientation: sub.Width >= 120 && sub.Height >= 120);
+                if (ocr.Partial) partial = true;
+                foreach (var f in ocr.Fragments)
+                {
+                    var bSub = UnrotateRect(f.Bounds, ocr.RotationApplied, ocr.ImageWidth, ocr.ImageHeight);
+                    var r = new RectF(
+                        (bSub.X0 + px0) * bmpToPtX,
+                        (bSub.Y0 + py0) * bmpToPtY,
+                        (bSub.X1 + px0) * bmpToPtX,
+                        (bSub.Y1 + py0) * bmpToPtY);
+                    float covered = a.Words.Sum(w => w.Bounds.IntersectionArea(r));
+                    if (covered < 0.3f * r.Area) merged.Add(f with { Bounds = r });
+                }
+            }
         }
+        else
+        {
+            var ocr = ctx.Engine.RecognizePage(bmp, ctx.OcrSession, detectOrientation: false);
+            if (ocr.Partial) partial = true;
+            float sx = a.Width / ocr.ImageWidth, sy = a.Height / ocr.ImageHeight;
+            foreach (var f in ocr.Fragments)
+            {
+                var r = new RectF(f.Bounds.X0 * sx, f.Bounds.Y0 * sy, f.Bounds.X1 * sx, f.Bounds.Y1 * sy);
+                float covered = a.Words.Sum(w => w.Bounds.IntersectionArea(r));
+                if (covered < 0.3f * r.Area) merged.Add(f with { Bounds = r });
+            }
+        }
+
         var layout = LayoutBuilder.Build(merged, a.Width, a.Height);
         var page = PageAssembler.Assemble(p, layout, a.Width, a.Height, "pt", "pdf-text+ocr", ctx.Options.IncludeLineDetails);
         page.Warnings.AddRange(notes);
-        if (ocr.Partial) page.Status = "partial";
+        if (partial) page.Status = "partial";
         return page;
     }
 
@@ -253,25 +319,101 @@ internal static class PdfExtractor
             words.Add(new Fragment(w.Text, r, null, "pdf-text", FragmentKind.Word));
         }
 
+        bool swap = rot is 90 or 270;
+        float pageW = swap ? ph : pw, pageH = swap ? pw : ph;
+        double pageArea = Math.Max(1, (double)pageW * pageH);
+
         double imageArea = 0;
+        var rawImages = new List<RectF>();
         try
         {
             foreach (var img in page.GetImages())
             {
                 var b = img.BoundingBox;
-                double w = Math.Max(0, Math.Min(b.Right, cb.Right) - Math.Max(b.Left, cb.Left));
-                double h = Math.Max(0, Math.Min(b.Top, cb.Top) - Math.Max(b.Bottom, cb.Bottom));
+                double left = Math.Max(b.Left, cb.Left), right = Math.Min(b.Right, cb.Right);
+                double bottom = Math.Max(b.Bottom, cb.Bottom), top = Math.Min(b.Top, cb.Top);
+                double w = Math.Max(0, right - left);
+                double h = Math.Max(0, top - bottom);
+                if (w <= 0 || h <= 0) continue;
                 imageArea += w * h;
+
+                var clipped = new PdfRectangle(left, bottom, right, top);
+                var r = ToTopLeft(clipped, cb, rot);
+                bool okSamples = (img.WidthInSamples <= 0 || img.WidthInSamples >= 32)
+                    && (img.HeightInSamples <= 0 || img.HeightInSamples >= 12);
+                if (okSamples && r.Width >= 24 && r.Height >= 6)
+                    rawImages.Add(r);
             }
         }
         catch { /* unreadable image dictionaries: treat as no images */ }
 
-        bool swap = rot is 90 or 270;
+        var embeddedImages = MergeImageRegions(rawImages, gap: 6f)
+            .Where(r => r.Width >= 48 && r.Height >= 20 && (r.Area >= 0.015 * pageArea || (r.Width >= 100 && r.Height >= 35)))
+            .ToList();
+
         return new PageAnalysis(words, total, total == 0 ? 0 : (float)bad / total, legacy,
             total == 0 ? 0 : (float)invisible / total,
             (float)Math.Min(1, imageArea / Math.Max(1, pw * ph)),
-            swap ? ph : pw, swap ? pw : ph, rot);
+            pageW, pageH, rot, embeddedImages);
     }
+
+    private static List<RectF> MergeImageRegions(List<RectF> rects, float gap)
+    {
+        if (rects.Count <= 1) return rects;
+        var list = new List<RectF>(rects);
+        bool changed = true;
+        while (changed)
+        {
+            changed = false;
+            for (int i = 0; i < list.Count; i++)
+            {
+                for (int j = i + 1; j < list.Count; j++)
+                {
+                    var a = list[i];
+                    var b = list[j];
+                    if (a.X0 <= b.X1 + gap && b.X0 <= a.X1 + gap && a.Y0 <= b.Y1 + gap && b.Y0 <= a.Y1 + gap)
+                    {
+                        list[i] = a.Union(b);
+                        list.RemoveAt(j);
+                        changed = true;
+                        break;
+                    }
+                }
+                if (changed) break;
+            }
+        }
+        return list;
+    }
+
+    private static unsafe bool HasVisualContent(SKBitmap bmp)
+    {
+        int w = bmp.Width, h = bmp.Height;
+        var ptr = (byte*)bmp.GetPixels().ToPointer();
+        int stride = bmp.RowBytes;
+        int sx = Math.Max(1, w / 32), sy = Math.Max(1, h / 32);
+        int minLum = 255, maxLum = 0;
+        for (int y = 0; y < h; y += sy)
+        {
+            var row = ptr + (long)y * stride;
+            for (int x = 0; x < w; x += sx)
+            {
+                int lum = (row[x * 4] * 29 + row[x * 4 + 1] * 150 + row[x * 4 + 2] * 77) >> 8;
+                if (lum < minLum) minLum = lum;
+                if (lum > maxLum) maxLum = lum;
+                if (maxLum - minLum >= 20) return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>Maps a bounding box in the rotated upright bitmap (<paramref name="rotW"/>×<paramref name="rotH"/>) back to the original unrotated crop.</summary>
+    private static RectF UnrotateRect(RectF b, int rotApplied, int rotW, int rotH) => rotApplied switch
+    {
+        90 => new RectF(b.Y0, rotW - b.X1, b.Y1, rotW - b.X0),
+        180 => new RectF(rotW - b.X1, rotH - b.Y1, rotW - b.X0, rotH - b.Y0),
+        270 => new RectF(rotH - b.Y1, b.X0, rotH - b.Y0, b.X1),
+        _ => b,
+    };
 
     private static string StripSubset(string font) =>
         font.Length > 7 && font[6] == '+' ? font[7..] : font; // "ABCDEF+KrutiDev010" → "KrutiDev010"

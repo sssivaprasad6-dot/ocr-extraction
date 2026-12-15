@@ -78,7 +78,11 @@ internal sealed class LanguagePlan
         var fallback = new List<string>();
         if (auto)
         {
-            foreach (var r in AutoPrimary) if (!primary.Contains(r)) primary.Add(r);
+            foreach (var r in AutoPrimary)
+            {
+                var id = r == "latin" ? latinId : r;
+                if (!primary.Contains(id)) primary.Add(id);
+            }
             foreach (var r in AutoFallback) if (!primary.Contains(r)) fallback.Add(r);
         }
 

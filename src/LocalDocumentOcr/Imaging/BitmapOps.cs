@@ -5,7 +5,7 @@ namespace LocalDocumentOcr.Imaging;
 
 internal static class BitmapOps
 {
-    private static readonly SKSamplingOptions Linear = new(SKFilterMode.Linear, SKMipmapMode.Linear);
+    private static readonly SKSamplingOptions Linear = new(SKFilterMode.Linear, SKMipmapMode.None);
 
     /// <summary>Converts any decoded bitmap to opaque BGRA8888 on white (alpha flattened), the only layout the OCR code reads.</summary>
     public static SKBitmap Normalize(SKBitmap src)
